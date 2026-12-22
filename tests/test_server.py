@@ -309,6 +309,52 @@ def test_rate_limits_and_the_retry_budget_are_settings(tmp_path: Path) -> None:
     assert (load(None).limits, load(None).retry_budget_s) == ({}, BUDGET_S)
 
 
+def test_a_model_with_an_endpoint_is_sent_there_with_its_providers_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "settings.toml"
+    path.write_text('[endpoints.modal."org/a-model"]\nurl = "https://a-model.example/v1"\n')
+    endpoints = load(path).endpoints
+    monkeypatch.setenv("MODAL_API_KEY", "a-key")
+    completion = Completion()
+    prices = Prices({"org/a-model": Price(1e-6, 1e-6)})
+    chat = LiteLLMChat(prices, endpoints=endpoints, completion=completion)
+    form = wire.chat_form(Model("modal", "org/a-model"), user="hi", system=None, schema=SCHEMA)
+    assert chat(form).output == '{"n": 1}'
+    (sent,) = completion.sent
+    assert sent["model"] == "openai/org/a-model"
+    assert (sent["api_base"], sent["api_key"]) == ("https://a-model.example/v1", "a-key")
+    assert sent["max_retries"] == 0
+    assert sent["response_format"]["json_schema"]["schema"] == SCHEMA
+    unknown = wire.chat_form(Model("modal", "org/other"), user="hi", system=None, schema=None)
+    with pytest.raises(Rejected, match="no endpoint"):
+        chat(unknown)
+    assert len(completion.sent) == 1
+
+
+def test_a_model_moved_to_another_endpoint_is_asked_again(
+    conninfo: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MODAL_API_KEY", "a-key")
+    completion = Completion()
+    prices = {"org/a-model": Price(1e-6, 1e-6)}
+    model = Model("modal", "org/a-model")
+
+    def ask(url: str) -> bool:
+        chat = LiteLLMChat(
+            Prices(prices), endpoints={"modal/org/a-model": url}, completion=completion
+        )
+        with gateway(conninfo, {"chat": chat}, prices) as gw, gw.meter("m", ceiling_usd=1) as m:
+            return m.chat(model, user="hi").cached
+
+    assert [ask("https://a.example/v1"), ask("https://a.example/v1")] == [False, True]
+    assert [ask("https://b.example/v1"), ask("https://a.example/v1")] == [False, True]
+    assert [s["api_base"] for s in completion.sent] == [
+        "https://a.example/v1",
+        "https://b.example/v1",
+    ]
+
+
 def test_deepseek_gets_thinking_off_its_effort_and_a_strict_function_call() -> None:
     completion = Completion()
     model = Model("deepseek", "deepseek-v4-flash", thinking=False, effort="max", temperature=0)

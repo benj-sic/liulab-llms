@@ -8,7 +8,7 @@ import json
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from types import ModuleType
 from typing import Any
 
@@ -63,6 +63,10 @@ class LiteLLMChat:
     files_api
         An OpenAI client of DeepSeek's Files API, which uploads each file a form carries. By
         default one at DeepSeek's address with the key in ``DEEPSEEK_API_KEY``.
+    endpoints
+        The OpenAI-compatible address of each ``"provider/model"`` served at its own URL, as
+        `labllm.server.settings.Settings` holds them. Such a provider's other models are
+        rejected.
     """
 
     def __init__(
@@ -71,8 +75,10 @@ class LiteLLMChat:
         *,
         completion: Callable[..., Any] | None = None,
         files_api: Any = None,
+        endpoints: Mapping[str, str] | None = None,
     ) -> None:
         self._prices = prices
+        self._endpoints = dict(endpoints or {})
         self._completion = completion
         self._uploads = _Uploads(files_api)
 
@@ -126,7 +132,7 @@ class LiteLLMChat:
                 received.append(details.get("original_response"))
 
         try:
-            response = completion(**request(form), logger_fn=keep)
+            response = completion(**self._request(form), logger_fn=keep)
         except openai.APIError as e:
             raise _failure(ll, form["provider"], e) from e
         body = _body(received[-1] if received else None)
@@ -146,6 +152,25 @@ class LiteLLMChat:
             input_tokens=response.usage.prompt_tokens,
             tool_calls=tool_calls,
         )
+
+    def destination(self, form: dict[str, Any]) -> str | None:
+        """Return the address `form` is sent to, if its model has its own endpoint."""
+        return self._endpoints.get(f"{form['provider']}/{form['model']}")
+
+    def _request(self, form: dict[str, Any]) -> dict[str, Any]:
+        provider = form["provider"]
+        if not any(name.startswith(f"{provider}/") for name in self._endpoints):
+            return request(form)
+        url = self._endpoints.get(f"{provider}/{form['model']}")
+        if url is None:
+            raise Rejected(f"no endpoint is set for {provider}/{form['model']}")
+        return {
+            **request(form),
+            "model": f"openai/{form['model']}",
+            "api_base": url,
+            "api_key": os.environ.get(f"{provider.upper()}_API_KEY"),
+            "max_retries": 0,
+        }
 
 
 def _functions_called(form: dict[str, Any], message: Any) -> tuple[str, list[Any] | None]:

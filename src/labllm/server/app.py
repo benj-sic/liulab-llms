@@ -80,6 +80,8 @@ def retry_after_s(headers: Mapping[str, str] | None) -> float | None:
 #: paid before it failed. The seam where tests play the provider.
 #: A provider that sends more input than its form holds has an `as_sent(form)` method, which
 #: returns the form as it is sent; the call's reservation counts that one.
+#: A provider that sends some forms to an address the form does not name has a
+#: `destination(form)` method; that address joins the call's cache key.
 Provider = Callable[[dict[str, Any]], Attempt]
 
 
@@ -152,12 +154,14 @@ class Server:
 
     def _answer(self, call: wire.Call) -> dict[str, Any]:
         form = call.form
-        key = wire.cache_key(form)
+        provider = self._providers.get(form["route"])
+        destination = getattr(provider, "destination", None)
+        where = destination(form) if destination else None
+        key = wire.cache_key(form if where is None else {**form, "destination": where})
         started = self._clock.now()
         hit = self._hit(call, key, started)
         if hit is not None:
             return hit
-        provider = self._providers.get(form["route"])
         if provider is None:
             raise Rejected(f"this gateway does not serve {form['route']} calls yet")
         with self._flights.claim(key):

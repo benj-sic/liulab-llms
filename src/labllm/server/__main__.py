@@ -44,8 +44,9 @@ def main(argv: list[str] | None = None) -> None:
             conninfo = stack.enter_context(throwaway_database())
         record = stack.enter_context(Record(conninfo))
         prices = Prices(settings.prices)
+        chat = LiteLLMChat(prices, endpoints=settings.endpoints)
         closed = {"typesafe": TypeSafeJev(prices), "openai": OpenAIDecisions(prices)}
-        providers = {"chat": LiteLLMChat(prices), "jev": ByProvider(closed)}
+        providers = {"chat": chat, "jev": ByProvider(closed)}
         server = Server(
             record,
             prices,
