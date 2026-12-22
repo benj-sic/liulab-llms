@@ -19,6 +19,10 @@ To call real models, it needs the provider keys. Set them before you start it, u
 names LiteLLM reads, such as `DEEPSEEK_API_KEY` or `OPENAI_API_KEY`. Jev's key goes in
 `TYPESAFE_API_KEY`. Without a key, calls to that provider fail.
 
+A Jev call that names an `openai` model, such as `Model("openai", "gpt-6-luna")`, goes to
+OpenAI's Decisions API, which answers the same questions with probabilities. Price it apart
+from the model's chat calls under `[prices."jev:gpt-6-luna"]`.
+
 A call with a PDF, Word, PowerPoint or Excel file goes to DeepSeek alone. The gateway
 uploads the file to DeepSeek with the same `DEEPSEEK_API_KEY`, and DeepSeek reads it into
 text. DeepSeek keeps each upload for a day. The gateway reuses an upload for most of that
