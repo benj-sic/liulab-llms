@@ -97,6 +97,24 @@ holds back that provider's other calls while it waits. `retry_budget_minutes` is
 call keeps trying before it comes back unavailable. It is 5 unless you set it. A provider
 whose balance or monthly cap is used up stops the call at once.
 
+## Models at their own address
+
+Some hosts, such as Modal, serve each model at its own address that speaks OpenAI's chat
+API. Name that address under `[endpoints.<provider>."<model>"]`, and give the model a price.
+The gateway sends the call there with the key in `<PROVIDER>_API_KEY`, for example
+`MODAL_API_KEY`. It refuses a model of that provider with no address.
+
+```toml
+[endpoints.modal."Qwen/Qwen4-35B-A3B"]
+url = "https://my-workspace--qwen.modal.run/v1"
+
+[prices."Qwen/Qwen4-35B-A3B"]
+input_usd_per_million = 0.06
+output_usd_per_million = 0.36
+```
+
+A caller then asks for `Model("modal", "Qwen/Qwen4-35B-A3B")`.
+
 ## Retire a bad answer
 
 The gateway replays an answer forever. To make it ask the provider again, retire the

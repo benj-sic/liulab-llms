@@ -28,6 +28,9 @@ class Settings:
         model, as `labllm.server.Server` takes them.
     retry_budget_s
         How long a call keeps trying an unavailable provider, entered in minutes.
+    endpoints
+        The OpenAI-compatible address of each ``"provider/model"`` served at its own URL. Such
+        a call is sent with the key in ``<PROVIDER>_API_KEY``.
     """
 
     database: str | None = None
@@ -35,6 +38,7 @@ class Settings:
     peak_margin_s: float = MARGIN_S
     limits: dict[str, RateLimit] = field(default_factory=dict)
     retry_budget_s: float = BUDGET_S
+    endpoints: dict[str, str] = field(default_factory=dict)
 
 
 def load(path: Path | None) -> Settings:
@@ -58,6 +62,9 @@ def load(path: Path | None) -> Settings:
 
         [limits.other-provider."some-model"]
         calls_at_once = 4
+
+        [endpoints.modal."org/some-model"]
+        url = "https://some-model.example/v1"
 
     Raises
     ------
@@ -88,4 +95,9 @@ def load(path: Path | None) -> Settings:
         peak_margin_s=margin,
         limits=limits,
         retry_budget_s=float(data.get("retry_budget_minutes", BUDGET_S / 60)) * 60,
+        endpoints={
+            f"{provider}/{model}": str(values["url"])
+            for provider, table in data.get("endpoints", {}).items()
+            for model, values in table.items()
+        },
     )

@@ -42,7 +42,8 @@ def main(argv: list[str] | None = None) -> None:
             conninfo = stack.enter_context(throwaway_database())
         record = stack.enter_context(Record(conninfo))
         prices = Prices(settings.prices)
-        providers = {"chat": LiteLLMChat(prices), "jev": TypeSafeJev(prices)}
+        chat = LiteLLMChat(prices, endpoints=settings.endpoints)
+        providers = {"chat": chat, "jev": TypeSafeJev(prices)}
         server = Server(
             record,
             prices,
