@@ -153,6 +153,10 @@ class LiteLLMChat:
             tool_calls=tool_calls,
         )
 
+    def destination(self, form: dict[str, Any]) -> str | None:
+        """Return the address `form` is sent to, if its model has its own endpoint."""
+        return self._endpoints.get(f"{form['provider']}/{form['model']}")
+
     def _request(self, form: dict[str, Any]) -> dict[str, Any]:
         provider = form["provider"]
         if not any(name.startswith(f"{provider}/") for name in self._endpoints):

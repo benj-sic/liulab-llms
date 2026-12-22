@@ -102,7 +102,8 @@ whose balance or monthly cap is used up stops the call at once.
 Some hosts, such as Modal, serve each model at its own address that speaks OpenAI's chat
 API. Name that address under `[endpoints.<provider>."<model>"]`, and give the model a price.
 The gateway sends the call there with the key in `<PROVIDER>_API_KEY`, for example
-`MODAL_API_KEY`. It refuses a model of that provider with no address.
+`MODAL_API_KEY`. It refuses a model of that provider with no address. The address is part
+of the cache key, so a model moved to a new address is asked again.
 
 ```toml
 [endpoints.modal."Qwen/Qwen4-35B-A3B"]

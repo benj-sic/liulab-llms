@@ -331,6 +331,29 @@ def test_a_model_with_an_endpoint_is_sent_there_with_its_providers_key(
     assert len(completion.sent) == 1
 
 
+def test_a_model_moved_to_another_endpoint_is_asked_again(
+    conninfo: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MODAL_API_KEY", "a-key")
+    completion = Completion()
+    prices = {"org/a-model": Price(1e-6, 1e-6)}
+    model = Model("modal", "org/a-model")
+
+    def ask(url: str) -> bool:
+        chat = LiteLLMChat(
+            Prices(prices), endpoints={"modal/org/a-model": url}, completion=completion
+        )
+        with gateway(conninfo, {"chat": chat}, prices) as gw, gw.meter("m", ceiling_usd=1) as m:
+            return m.chat(model, user="hi").cached
+
+    assert [ask("https://a.example/v1"), ask("https://a.example/v1")] == [False, True]
+    assert [ask("https://b.example/v1"), ask("https://a.example/v1")] == [False, True]
+    assert [s["api_base"] for s in completion.sent] == [
+        "https://a.example/v1",
+        "https://b.example/v1",
+    ]
+
+
 def test_deepseek_gets_thinking_off_its_effort_and_a_strict_function_call() -> None:
     completion = Completion()
     model = Model("deepseek", "deepseek-v4-flash", thinking=False, effort="max", temperature=0)
