@@ -45,6 +45,7 @@ from labllm.retry import BUDGET_S
 from labllm.server import Attempt, Prices, Provider, Record, Server
 from labllm.server.__main__ import main
 from labllm.server.chat import LiteLLMChat, request
+from labllm.server.decisions import ByProvider, OpenAIDecisions
 from labllm.server.jev import TypeSafeJev
 from labllm.server.limits import RateLimit
 from labllm.server.prices import litellm
@@ -1125,6 +1126,173 @@ def test_a_jev_request_refused_as_malformed_or_unauthorized_is_rejected_unretrie
         ask(conninfo, api.jev())
     assert len(api.requests) == 1
     assert [e.error for e in read_record(conninfo)] == ["rejected"]
+
+
+#: OpenAI's Decisions API answering `QUESTIONS`: "human" refused, as Jev leaves one out.
+DECISIONS_BODY = {
+    "answers": [
+        {
+            "type": "choice",
+            "name": "assay",
+            "choice": "bulk",
+            "confidence": 0.62,
+            "probabilities": [
+                {"value": "single-cell", "probability": 0.12},
+                {"value": "bulk", "probability": 0.88},
+            ],
+        },
+        {
+            "type": "score",
+            "name": "depth",
+            "score": 1.5,
+            "confidence": 0.5,
+            "probabilities": [
+                {"value": 0, "label": "low", "probability": 0.25},
+                {"value": 2, "label": "high", "probability": 0.75},
+            ],
+        },
+        {"type": "refusal", "name": "human", "refusal": "cannot tell"},
+    ],
+    "usage": {"input_tokens": 120, "output_tokens": 0},
+}
+DECISIONS_MODEL = Model("openai", "gpt-6-luna")
+
+
+class DecisionsApi:
+    """Plays OpenAI's Decisions API under OpenAI's SDK: keeps each request, answers each the same.
+
+    With `times`, only the first `times` requests get that answer, and the rest `DECISIONS_BODY`.
+    """
+
+    def __init__(
+        self, status: int = 200, body: Any = DECISIONS_BODY, *, times: int | None = None
+    ) -> None:
+        self.status, self.body, self.times = status, body, times
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        headers = {"retry-after": "0"}
+        if self.times is not None and len(self.requests) > self.times:
+            return httpx.Response(200, json=DECISIONS_BODY, headers=headers)
+        return httpx.Response(self.status, json=self.body, headers=headers)
+
+    def decisions(self, prices: Mapping[str, Price] | None = None) -> OpenAIDecisions:
+        """The real Decisions provider, with this playing the API."""
+        transport = httpx.MockTransport(self)
+        return OpenAIDecisions(Prices(prices), api_key="test-key", transport=transport)
+
+
+def test_decisions_answer_jevs_questions_in_jevs_shape_at_the_routes_price(
+    conninfo: str,
+) -> None:
+    prices = {"gpt-6-luna": Price(1e-6, 8e-6), "jev:gpt-6-luna": Price(0.1e-6, 0.0)}
+    api = DecisionsApi()
+    with (
+        gateway(conninfo, {"jev": api.decisions(prices)}, prices=prices) as gw,
+        gw.meter("pass", ceiling_usd=1.0) as m,
+    ):
+        first = m.jev(DECISIONS_MODEL, description="GSE1: bulk RNA-seq", questions=QUESTIONS)
+        again = m.jev(DECISIONS_MODEL, description="GSE1: bulk RNA-seq", questions=QUESTIONS)
+    assert first.answers == {
+        "assay": {
+            "type": "choice",
+            "choice": "bulk",
+            "confidence": 0.62,
+            "probabilities": {"single-cell": 0.12, "bulk": 0.88},
+        },
+        "depth": {
+            "type": "score",
+            "score": 1.5,
+            "confidence": 0.5,
+            "legend": {"0": "low", "2": "high"},
+            "probabilities": {"0": 0.25, "2": 0.75},
+        },
+    }
+    assert (first.cached, again.cached, again.answers) == (False, True, first.answers)
+    assert first.cost_usd == pytest.approx(120 * 0.1e-6)
+    (request,) = api.requests
+    assert request.url.path == "/v1/decisions"
+    assert json.loads(request.content) == {
+        "model": "gpt-6-luna",
+        "input": "GSE1: bulk RNA-seq",
+        "questions": [
+            {
+                "type": "choice",
+                "name": "assay",
+                "instructions": "Which assay is it?",
+                "choices": [
+                    {"value": "single-cell", "description": "single-cell"},
+                    {"value": "bulk", "description": "bulk"},
+                ],
+            },
+            {
+                "type": "score",
+                "name": "depth",
+                "instructions": "How deep?",
+                "levels": [
+                    {"label": "low", "description": "low"},
+                    {"label": "mid", "description": "mid"},
+                    {"label": "high", "description": "high"},
+                ],
+            },
+            {"type": "predicate", "name": "human", "instructions": "Is it human?"},
+        ],
+    }
+    with psycopg.connect(conninfo) as conn:
+        row = conn.execute("SELECT response FROM exchanges WHERE NOT cached").fetchone()
+    assert row is not None
+    assert row[0] == DECISIONS_BODY
+
+
+@pytest.mark.parametrize(
+    ("api", "error", "sent"),
+    [
+        (DecisionsApi(429, {"error": {"message": "slow down"}}, times=1), None, 2),
+        (DecisionsApi(500, {"error": {"message": "oops"}}, times=1), None, 2),
+        (DecisionsApi(429, {"error": {"code": "insufficient_quota"}}), ProviderExhausted, 1),
+        (DecisionsApi(400, {"error": {"message": "bad question"}}), Rejected, 1),
+        (DecisionsApi(401, {"error": {"message": "no key"}}), Rejected, 1),
+    ],
+    ids=["rate-limited", "server-error", "quota-used-up", "malformed", "unauthorized"],
+)
+def test_a_decisions_failure_is_retried_by_the_gateway_alone_or_not_at_all(
+    conninfo: str, api: DecisionsApi, error: type[Exception] | None, sent: int
+) -> None:
+    prices = {"jev:gpt-6-luna": Price(0.1e-6, 0.0)}
+    if error is None:
+        assert ask(conninfo, api.decisions(prices), DECISIONS_MODEL).attempts == 2
+    else:
+        with pytest.raises(error):
+            ask(conninfo, api.decisions(prices), DECISIONS_MODEL)
+    assert len(api.requests) == sent
+
+
+def test_a_jev_call_goes_to_the_provider_its_model_names(conninfo: str) -> None:
+    jev, decisions = JevApi(), DecisionsApi()
+    prices = {"jev:gpt-6-luna": Price(0.1e-6, 0.0)}
+    route = ByProvider({"typesafe": jev.jev(), "openai": decisions.decisions(prices)})
+    with (
+        gateway(conninfo, {"jev": route}, prices=prices) as gw,
+        gw.meter("both", ceiling_usd=1.0) as m,
+    ):
+        m.jev(JEV_MODEL, description="GSE1", questions=QUESTIONS)
+        m.jev(DECISIONS_MODEL, description="GSE1", questions=QUESTIONS)
+        with pytest.raises(Rejected):
+            m.jev(Model("deepseek", "deepseek-v4-flash"), description="GSE1", questions=QUESTIONS)
+    assert (len(jev.requests), len(decisions.requests)) == (1, 1)
+
+
+def test_a_question_the_decisions_api_has_no_type_for_is_rejected_unsent(conninfo: str) -> None:
+    prices = {"jev:gpt-6-luna": Price(0.1e-6, 0.0)}
+    api = DecisionsApi()
+    with (
+        gateway(conninfo, {"jev": api.decisions(prices)}, prices=prices) as gw,
+        gw.meter("one", ceiling_usd=1.0) as m,
+        pytest.raises(Rejected),
+    ):
+        m.jev(DECISIONS_MODEL, description="GSE1", questions={"x": {"type": "rank"}})
+    assert api.requests == []
 
 
 @pytest.mark.parametrize(

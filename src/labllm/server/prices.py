@@ -28,7 +28,9 @@ class Prices:
     Parameters
     ----------
     settings
-        A price for each exact model name the settings price. It wins over the table.
+        A price for each exact model name the settings price. It wins over the table. A name
+        written ``<route>:<model>``, such as ``jev:gpt-6-luna``, prices that route's calls alone
+        and wins over the bare name.
     """
 
     def __init__(self, settings: Mapping[str, Price] | None = None) -> None:
@@ -44,9 +46,10 @@ class Prices:
         Rejected
             Neither the settings nor the table price the model.
         """
-        name = form["model"]
+        name = self._named(form)
         if name in self._settings:
             return self._settings[name]
+        name = form["model"]
         try:
             info = litellm().get_model_info(model=name, custom_llm_provider=form["provider"])
             return Price(
@@ -68,7 +71,7 @@ class Prices:
         """
         name = form["model"]
         usage = response.usage
-        if name not in self._settings:
+        if self._named(form) not in self._settings:
             try:
                 return float(
                     litellm().completion_cost(
@@ -78,6 +81,10 @@ class Prices:
             except Exception:
                 log.exception("LiteLLM could not price a %s response; using its list price", name)
         return self.tokens_cost(form, usage.prompt_tokens, usage.completion_tokens)
+
+    def _named(self, form: dict[str, Any]) -> str:
+        routed = f"{form['route']}:{form['model']}"
+        return routed if routed in self._settings else form["model"]
 
     def tokens_cost(self, form: dict[str, Any], input_tokens: int, output_tokens: int) -> float:
         """Return what the form's model charges for these token counts, at its dearest hour."""
