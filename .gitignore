@@ -25,3 +25,8 @@ __pycache__/
 # needs another machine's copy.
 /.codex/
 /.gemini/
+
+# Provider keys for a local gateway (`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, ...). Never committed.
+.env
+.env.*
+!.env.example
